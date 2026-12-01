@@ -1647,9 +1647,9 @@ async function handleDocketLookupFile(file) {
 }
 
 // ---- Claude API via proxy: tries current model first, falls back, surfaces real errors ----
-const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-sonnet-4-5'];
+const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-sonnet-4-6'];
 async function callClaude(prompt, maxTokens) {
-  let lastErr = 'Unknown error';
+  let lastErr = 'Unknown error'; const errs = [];
   for (const model of CLAUDE_MODELS) {
     let response, data, bodyText = '';
     try {
@@ -1673,11 +1673,12 @@ async function callClaude(prompt, maxTokens) {
     const msg = err.message || (typeof data.error === 'string' ? data.error : '') || bodyText.slice(0, 200);
     const type = err.type || '';
     lastErr = (type ? type + ': ' : '') + msg + ' (HTTP ' + response.status + ', model ' + model + ')';
+    errs.push(lastErr);
     console.error('[Docket] Claude API error:', lastErr, data);
     // Only try the next model if this one is unknown/retired; anything else (credits, auth, overload) is final
     if (!(response.status === 404 || type === 'not_found_error' || /model/i.test(msg))) break;
   }
-  throw new Error(lastErr);
+  throw new Error(errs.length ? errs.join('  ||  ') : lastErr);
 }
 
 async function lookupCaseInDocket(text, shortNum) {
