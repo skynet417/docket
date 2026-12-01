@@ -1646,6 +1646,40 @@ async function handleDocketLookupFile(file) {
   }
 }
 
+// ---- Claude API via proxy: tries current model first, falls back, surfaces real errors ----
+const CLAUDE_MODELS = ['claude-sonnet-5-5', 'claude-sonnet-4-5'];
+async function callClaude(prompt, maxTokens) {
+  let lastErr = 'Unknown error';
+  for (const model of CLAUDE_MODELS) {
+    let response, data, bodyText = '';
+    try {
+      response = await fetch('https://docket-proxy.jasonponder.workers.dev', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, max_tokens: maxTokens, messages: [{ role: 'user', content: prompt }] })
+      });
+      bodyText = await response.text();
+    } catch (e) {
+      throw new Error('Could not reach the docket proxy (' + e.message + '). Check internet or the Cloudflare worker.');
+    }
+    try { data = JSON.parse(bodyText); } catch (e) {
+      throw new Error('Proxy returned non-JSON (HTTP ' + response.status + '): ' + bodyText.slice(0, 200));
+    }
+    if (data && data.content && data.content[0] && typeof data.content[0].text === 'string') {
+      console.log('[Docket] Claude model used:', model);
+      return data.content[0].text;
+    }
+    const err = (data && data.error) || {};
+    const msg = err.message || (typeof data.error === 'string' ? data.error : '') || bodyText.slice(0, 200);
+    const type = err.type || '';
+    lastErr = (type ? type + ': ' : '') + msg + ' (HTTP ' + response.status + ', model ' + model + ')';
+    console.error('[Docket] Claude API error:', lastErr, data);
+    // Only try the next model if this one is unknown/retired; anything else (credits, auth, overload) is final
+    if (!(response.status === 404 || type === 'not_found_error' || /model/i.test(msg))) break;
+  }
+  throw new Error(lastErr);
+}
+
 async function lookupCaseInDocket(text, shortNum) {
   // shortNum is just the last 4-5 digits, e.g. "50557"
   const statusEl = document.getElementById('docket-status');
@@ -1672,20 +1706,11 @@ DOCKET TEXT:
 ${text.substring(0, 60000)}`;
 
   try {
-    const response = await fetch('https://docket-proxy.jasonponder.workers.dev', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
-        max_tokens: 2000,
-        messages: [{ role: 'user', content: prompt }]
-      })
-    });
+    let text0;
+    try { text0 = await callClaude(prompt, 2000); }
+    catch (apiErr) { statusEl.style.color = 'var(--red)'; statusEl.textContent = '❌ ' + apiErr.message; return; }
 
-    const data = await response.json();
-    if (!data.content || !data.content[0]) { statusEl.textContent = '❌ No response from Claude.'; return; }
-
-    let raw = data.content[0].text.trim()
+    let raw = text0.trim()
       .replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
 
     let result;
@@ -1963,23 +1988,11 @@ DOCKET TEXT:
 ${text.substring(0, 60000)}`;
 
   try {
-    const response = await fetch('https://docket-proxy.jasonponder.workers.dev', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
-        max_tokens: 8000,
-        messages: [{ role: 'user', content: prompt }]
-      })
-    });
+    let text0;
+    try { text0 = await callClaude(prompt, 8000); }
+    catch (apiErr) { statusEl.style.color = 'var(--red)'; statusEl.textContent = '❌ ' + apiErr.message; return; }
 
-    const data = await response.json();
-    if (!data.content || !data.content[0]) {
-      statusEl.textContent = '❌ Claude returned no response.';
-      return;
-    }
-
-    let raw = data.content[0].text.trim();
+    let raw = text0.trim();
     // Strip any markdown fences
     raw = raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/\s*```$/i, '').trim();
 
